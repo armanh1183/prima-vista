@@ -208,7 +208,12 @@ td.n{font-variant-numeric:tabular-nums}
 #setup .range svg{width:104px}
 #setup .arrows{grid-template-columns:auto 30px 30px;gap:3px 5px}
 #setup .arrows button{min-width:30px;min-height:28px;padding:0}
-#setup.locked .grid,#setup.locked .clefs,#setup.locked .lvls{opacity:.55}
+#setup.locked .grid,#setup.locked .clefs,#setup.locked .dd,#setup.locked .tl button{opacity:.55}
+#setup select.dd{min-height:44px;max-width:none;font-size:15px;padding:0 8px;border-radius:12px}
+#setup .tl{display:flex;gap:6px;align-items:center}
+#setup .tl button{min-height:44px}
+#tail{max-width:170px}
+@media(max-width:1100px){#tail{max-width:132px}#preset{max-width:128px}#setup .clefs button{padding:2px 7px 2px 2px}#setup .clefs svg{width:34px;height:34px}}
 #setup button:disabled,#setup select:disabled,#setup input:disabled{cursor:not-allowed}
 #lockBtn{display:inline-flex;align-items:center;gap:6px}
 #lockBtn svg{width:16px;height:16px}
@@ -268,7 +273,8 @@ td.n{font-variant-numeric:tabular-nums}
 <div id="setupHome"><div id="setup">
 <div class="pickrow">
 <div class="pk"><span class="lab">Practice</span><div class="clefs" id="clefs"></div></div>
-<div class="pk"><span class="lab">Difficulty <i id="lvnote"></i></span><div class="lvls" id="lvls"></div></div>
+<div class="pk"><label class="lab" for="preset">Preset difficulty</label><select id="preset" class="dd"></select></div>
+<div class="pk"><label class="lab" for="tail">Tailored difficulty</label><div class="row tl"><select id="tail" class="dd"></select><button id="tailSave">Save</button><button id="tailDel" aria-label="Delete this tailored difficulty">Delete</button></div></div>
 <div class="pk lockpk"><span class="lab" id="lockMsg">Settings lock</span><button id="lockBtn"></button></div>
 </div>
 <div class="grid">
@@ -357,6 +363,7 @@ td.n{font-variant-numeric:tabular-nums}
 {
 const $=i=>document.getElementById(i);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const rnd=n=>Math.floor(Math.random()*n);
 const pick=a=>a[rnd(a.length)];
 const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
@@ -1020,20 +1027,57 @@ function clefIcon(k){
  return `<svg viewBox="0 0 44 44" aria-hidden="true">${body}</svg>`;
 }
 $('clefs').innerHTML=[['treble','Treble'],['bass','Bass'],['grand','Grand'],['alto','Alto']].map(([k,n])=>`<button data-c="${k}">${clefIcon(k)}<b>${n}</b></button>`).join('');
-$('clefs').onclick=e=>{const b=e.target.closest('button');if(!b||isLocked())return;S.clef=b.dataset.c;save();ui()};
-$('lvls').innerHTML=LEVELS.map((l,i)=>`<button data-l="${i+1}"><b>${i+1}</b><span>${l.name}</span></button>`).join('');
-$('lvls').onclick=e=>{const b=e.target.closest('button');if(!b||isLocked())return;applyLevel(+b.dataset.l);save();ui()};
+$('clefs').onclick=e=>{const b=e.target.closest('button');if(!b||isLocked())return;S.clef=b.dataset.c;S.tailored=null;save();ui()};
+const PRESET_OPTS=LEVELS.map((l,i)=>`<option value="${i+1}">${i+1} ${l.name}</option>`).join('');
+$('preset').addEventListener('change',e=>{if(isLocked())return;const v=e.target.value;if(v==='custom')return;applyLevel(+v);S.tailored=null;save();ui()});
+let TAIL=[];
+try{const a=JSON.parse(localStorage.getItem('primavista.tailored')||'[]');if(Array.isArray(a))TAIL=a.filter(t=>t&&typeof t.name==='string'&&t.s&&typeof t.s==='object').map(t=>({name:t.name.slice(0,24),s:t.s}))}catch(e){}
+const saveTail=()=>{try{localStorage.setItem('primavista.tailored',JSON.stringify(TAIL));return true}catch(e){return false}};
+const TAIL_KEYS=['clef','level','custom','mode','rhythm','key','acc','chords','measures','rand','style','bpm','metro','countIn','help','anyOct','fullKb','hideLab','sound'];
+function snapshot(){const o={};for(const k of TAIL_KEYS)o[k]=S[k];o.ranges=JSON.parse(JSON.stringify(S.ranges));return o}
+function applyTail(t){
+ for(const k of TAIL_KEYS) if(k in t.s) S[k]=t.s[k];
+ if(t.s.ranges&&typeof t.s.ranges==='object') for(const c of ['treble','bass','alto','grand']){const r=t.s.ranges[c];if(Array.isArray(r)&&r.length===2&&r.every(Number.isFinite))S.ranges[c]=[clamp(r[0],5,55),clamp(r[1],6,56)]}
+ S.level=clamp(+S.level||2,1,5);S.bpm=clamp(+S.bpm||70,30,200);
+ S.tailored=t.name;
+}
+$('tail').addEventListener('change',e=>{if(isLocked())return;const t=TAIL.find(x=>x.name===e.target.value);if(t){applyTail(t);save()}else{S.tailored=null}ui()});
+$('tailDel').onclick=()=>{
+ const t=TAIL.find(x=>x.name===S.tailored);if(!t||isLocked())return;
+ dlg(`<h2 id="lkTitle">Delete this tailored difficulty?</h2><p></p><div class="acts"><button id="dCancel">Keep it</button><button class="go" id="dYes">Delete</button></div>`,'dCancel');
+ $('lockBox').querySelector('p').textContent=`${t.name} will be removed. Your current settings stay as they are.`;
+ $('dCancel').onclick=closeDlg;$('dYes').onclick=()=>{TAIL=TAIL.filter(x=>x!==t);S.tailored=null;saveTail();save();closeDlg();ui()};
+};
+$('tailSave').onclick=()=>{
+ if(isLocked())return;
+ dlg(`<h2 id="lkTitle">Save as tailored difficulty</h2><p>Saves all of the current settings, except the input and the daily goal, under a short name so you can pick them again later.</p><label for="tName">Name</label><input id="tName" maxlength="24" placeholder="My Level 1" autocomplete="off"><p class="err" id="lkErr"></p><div class="acts"><button id="tCancel">Cancel</button><button class="go" id="tSave">Save</button></div>`,'tName');
+ $('tName').value=S.tailored||'';
+ $('tCancel').onclick=closeDlg;
+ const go=()=>{
+  const n=$('tName').value.trim().replace(/\s+/g,' ').slice(0,24);
+  if(!n) return err('Give it a short name, such as My Level 1.');
+  const old=TAIL.find(x=>x.name.toLowerCase()===n.toLowerCase());
+  if(old&&$('tSave').dataset.sure!=='1'){$('tSave').dataset.sure='1';$('tSave').textContent='Replace it';return err(`${old.name} already exists. Press Replace it to save over it.`)}
+  if(!old&&TAIL.length>=30) return err('You can keep up to 30. Delete one you no longer use first.');
+  const item={name:old?old.name:n,s:snapshot()};
+  if(old) TAIL[TAIL.indexOf(old)]=item; else TAIL.push(item);
+  if(!saveTail()) return err('There is no room left to save on this device.');
+  S.tailored=item.name;save();closeDlg();ui();
+ };
+ $('tSave').onclick=go;$('tName').onkeydown=e=>{if(e.key==='Enter')go()};
+ $('tName').oninput=()=>{$('tSave').dataset.sure='';$('tSave').textContent='Save';err('')};
+};
 $('key').innerHTML='<option value="random">Random for the level</option>'+KEYS.map(k=>`<option value="${k[0]}">${k[0]} major${k[1]?` (${Math.abs(k[1])} ${k[1]>0?'sharp':'flat'}${Math.abs(k[1])>1?'s':''})`:''}</option>`).join('');
 document.querySelectorAll('.seg[data-k]').forEach(g=>g.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;setOpt(g.dataset.k,b.dataset.v)}));
 document.querySelectorAll('select[data-k]').forEach(s=>s.addEventListener('change',()=>setOpt(s.dataset.k,s.hasAttribute('data-num')?+s.value:s.value)));
 document.querySelectorAll('.sw[data-t]').forEach(b=>b.addEventListener('click',()=>setOpt(b.dataset.t,!S[b.dataset.t])));
 $('bpm').addEventListener('input',e=>setOpt('bpm',+e.target.value));
-function setOpt(k,v){if(isLocked())return;S[k]=v;if(PRESET_KEYS.includes(k))S.custom=true;if(k==='input'&&v==='mic')S.sound=false;save();ui()}
+function setOpt(k,v){if(isLocked())return;S[k]=v;if(k!=='input'&&k!=='goal')S.tailored=null;if(PRESET_KEYS.includes(k))S.custom=true;if(k==='input'&&v==='mic')S.sound=false;save();ui()}
 function moveRange(which,d){
  if(isLocked()) return;
  const k=S.clef;const r=S.ranges[k].slice();
  if(which==='hi')r[1]=clamp(r[1]+d,r[0]+1,56);else r[0]=clamp(r[0]+d,5,r[1]-1);
- S.ranges[k]=r;S.custom=true;save();ui();
+ S.ranges[k]=r;S.custom=true;S.tailored=null;save();ui();
 }
 $('hiUp').onclick=()=>moveRange('hi',1);$('hiDn').onclick=()=>moveRange('hi',-1);
 $('loUp').onclick=()=>moveRange('lo',1);$('loDn').onclick=()=>moveRange('lo',-1);
@@ -1064,8 +1108,12 @@ const MODEHELP={free:'Waits for the right note, then shows the next.',timed:'Not
 const INHELP={screen:'Tap the keys below the music.',mic:'Your real piano, heard through this device.',midi:'A MIDI keyboard on a computer browser.'};
 function ui(){
  document.querySelectorAll('#clefs button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.c===S.clef)));
- document.querySelectorAll('#lvls button').forEach(b=>b.setAttribute('aria-pressed',String(!S.custom&&+b.dataset.l===S.level)));
- $('lvnote').textContent=S.custom?'· custom settings, pick a level to reset':'';
+ $('preset').innerHTML=(S.custom?'<option value="custom">Custom settings</option>':'')+PRESET_OPTS;
+ $('preset').value=S.custom?'custom':String(S.level);
+ if(S.tailored&&!TAIL.some(t=>t.name===S.tailored))S.tailored=null;
+ $('tail').innerHTML=`<option value="">${TAIL.length?'Pick a saved one':'None saved yet'}</option>`+TAIL.map(t=>`<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+ $('tail').value=S.tailored||'';
+ $('tailDel').hidden=!S.tailored;
  document.querySelectorAll('.seg[data-k]').forEach(g=>{for(const b of g.children)b.setAttribute('aria-pressed',String(b.dataset.v===String(S[g.dataset.k])))});
  document.querySelectorAll('select[data-k]').forEach(s=>s.value=String(S[s.dataset.k]));
  document.querySelectorAll('.sw[data-t]').forEach(b=>b.setAttribute('aria-pressed',String(!!S[b.dataset.t])));
@@ -1265,7 +1313,7 @@ function manageView(){
 let PIECES=[];
 try{const a=JSON.parse(localStorage.getItem('primavista.pieces')||'[]');if(Array.isArray(a))PIECES=a.map(cleanPiece).filter(Boolean)}catch(e){}
 function savePieces(){try{localStorage.setItem('primavista.pieces',JSON.stringify(PIECES));return true}catch(e){return false}}
-const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const clefName={treble:'Treble',bass:'Bass',alto:'Alto',grand:'Grand staff'};
 const keyText=k=>k?`${Math.abs(k)} ${k>0?'sharp':'flat'}${Math.abs(k)>1?'s':''}`:'no sharps or flats';
