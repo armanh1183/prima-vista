@@ -294,6 +294,7 @@ td.n{font-variant-numeric:tabular-nums}
 </section>
 <section class="card cnotes">
 <h3>Notes</h3>
+<div class="opt"><span title="How the keys and heard notes are named">Note names</span><div class="seg" data-k="names"><button data-v="letters">C D E</button><button data-v="solfege">Do Re Mi</button></div></div>
 <div class="opt"><span>Rhythm</span><div class="seg" data-k="rhythm"><button data-v="mixed">Mixed</button><button data-v="quarter">Quarters</button></div></div>
 <div class="opt"><span>Key</span><select id="key" data-k="key" aria-label="Key signature"></select></div>
 <div class="opt"><span title="Extra accidentals outside the key">Sharps and flats</span><button class="sw" data-t="acc" aria-label="Sharps and flats"></button></div>
@@ -370,7 +371,9 @@ const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth
 
 /* ---------- music basics ---------- */
 const LET='CDEFGAB',SEMI=[0,2,4,5,7,9,11];
-const stepName=s=>LET[((s%7)+7)%7]+Math.floor(s/7);
+const SOL=['Do','Re','Mi','Fa','Sol','La','Si'];
+const nm=i=>(typeof S!=='undefined'&&S.names==='solfege'?SOL:LET)[((i%7)+7)%7];
+const stepName=s=>nm(s)+Math.floor(s/7);
 const midiOf=(s,a)=>12*(Math.floor(s/7)+1)+SEMI[((s%7)+7)%7]+a;
 const G={gClef:'\uE050',fClef:'\uE062',cClef:'\uE05C',whole:'\uE0A2',half:'\uE0A3',black:'\uE0A4',f8u:'\uE240',f8d:'\uE241',flat:'\uE260',nat:'\uE261',sharp:'\uE262',ts4:'\uE084',brace:'\uE000',dot:'\uE1E7',f16u:'\uE242',f16d:'\uE243',rw:'\uE4E3',rh:'\uE4E4',rq:'\uE4E5',r8:'\uE4E6',r16:'\uE4E7'};
 const tsDigits=n=>String(n).split('').map(c=>String.fromCharCode(0xE080+(+c))).join('');
@@ -382,7 +385,7 @@ const keyAlter=(n,s)=>{const l=((s%7)+7)%7;if(n>0)return SH_ORDER.slice(0,n).inc
 const PC_SHARP=[[0,0],[0,1],[1,0],[1,1],[2,0],[3,0],[3,1],[4,0],[4,1],[5,0],[5,1],[6,0]];
 const PC_FLAT=[[0,0],[1,-1],[1,0],[2,-1],[2,0],[3,0],[4,-1],[4,0],[5,-1],[5,0],[6,-1],[6,0]];
 const spell=(m,n)=>{const [l,a]=(n<0?PC_FLAT:PC_SHARP)[m%12];return{step:(Math.floor(m/12)-1)*7+l,alter:a}};
-const midiName=m=>{const s=spell(m,0);return LET[s.step%7]+(s.alter?'♯':'')+Math.floor(m/12-1)};
+const midiName=m=>{const s=spell(m,0);return nm(s.step)+(s.alter?'♯':'')+Math.floor(m/12-1)};
 
 /* ---------- settings ---------- */
 const LEVELS=[
@@ -392,7 +395,7 @@ const LEVELS=[
  {name:'Advanced',spread:7,keys:4,acc:true,chords:true,rhythm:'mixed',rand:'medium',bpm:92},
  {name:'Expert',spread:9,keys:7,acc:true,chords:true,rhythm:'mixed',rand:'high',bpm:108}];
 const presetRanges=L=>{const sp=LEVELS[L-1].spread;return{treble:[34-sp,34+sp],bass:[22-sp,22+sp],alto:[28-sp,28+sp],grand:[22-sp,34+sp]}};
-let S={clef:'treble',level:2,custom:false,mode:'free',rhythm:'quarter',key:'C',acc:false,chords:false,measures:16,rand:'low',style:'classical',bpm:70,metro:true,countIn:true,input:'screen',anyOct:false,fullKb:false,hideLab:true,sound:true,goal:300,ranges:presetRanges(2)};
+let S={names:'letters',clef:'treble',level:2,custom:false,mode:'free',rhythm:'quarter',key:'C',acc:false,chords:false,measures:16,rand:'low',style:'classical',bpm:70,metro:true,countIn:true,input:'screen',anyOct:false,fullKb:false,hideLab:true,sound:true,goal:300,ranges:presetRanges(2)};
 let ST={xp:0,days:{},sessions:[]};
 try{const d=JSON.parse(localStorage.getItem('primavista.v1')||'null');if(d){if(d.S)Object.assign(S,d.S);if(d.ST)Object.assign(ST,d.ST)}}catch(e){}
 const save=()=>{try{localStorage.setItem('primavista.v1',JSON.stringify({S,ST}))}catch(e){}};
@@ -853,7 +856,7 @@ function buildKb(){
  for(let m=kbLo;m<=kbHi;m++){
   const pc=m%12;
   if(BLACK.includes(pc)) h+=`<div class="key b" data-m="${m}" style="left:${(wi*w-w*.31).toFixed(3)}%;width:${(w*.62).toFixed(3)}%"></div>`;
-  else{h+=`<div class="key w${m===60?' mid':''}" data-m="${m}"><span>${whites>30&&pc!==0?'':'CDEFGAB'[[0,2,4,5,7,9,11].indexOf(pc)]+(pc===0?Math.floor(m/12)-1:'')}</span></div>`;wi++}
+  else{h+=`<div class="key w${m===60?' mid':''}" data-m="${m}"><span>${whites>30&&pc!==0?'':nm([0,2,4,5,7,9,11].indexOf(pc))+(pc===0?Math.floor(m/12)-1:'')}</span></div>`;wi++}
  }
  const kb=$('kb');kb.innerHTML=h;kb.classList.toggle('nolab',S.hideLab);
 }
@@ -1033,7 +1036,7 @@ $('preset').addEventListener('change',e=>{if(isLocked())return;const v=e.target.
 let TAIL=[];
 try{const a=JSON.parse(localStorage.getItem('primavista.tailored')||'[]');if(Array.isArray(a))TAIL=a.filter(t=>t&&typeof t.name==='string'&&t.s&&typeof t.s==='object').map(t=>({name:t.name.slice(0,24),s:t.s}))}catch(e){}
 const saveTail=()=>{try{localStorage.setItem('primavista.tailored',JSON.stringify(TAIL));return true}catch(e){return false}};
-const TAIL_KEYS=['clef','level','custom','mode','rhythm','key','acc','chords','measures','rand','style','bpm','metro','countIn','help','anyOct','fullKb','hideLab','sound'];
+const TAIL_KEYS=['names','clef','level','custom','mode','rhythm','key','acc','chords','measures','rand','style','bpm','metro','countIn','help','anyOct','fullKb','hideLab','sound'];
 function snapshot(){const o={};for(const k of TAIL_KEYS)o[k]=S[k];o.ranges=JSON.parse(JSON.stringify(S.ranges));return o}
 function applyTail(t){
  for(const k of TAIL_KEYS) if(k in t.s) S[k]=t.s[k];
