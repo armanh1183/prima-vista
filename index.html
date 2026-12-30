@@ -765,7 +765,7 @@ function credit(nNotes){
 function wrongOne(){run.wrong++;run.streak=0;const d=ST.days[today()]||(ST.days[today()]={notes:0,wrong:0,sec:0});d.wrong++}
 const same=(a,b)=>S.anyOct?((a-b)%12+12)%12===0:a===b;
 
-function judge(m){
+function judge(m,tAt){
  if(!run||run.done||run.paused) return null;
  if(!run.timed){
   const grp=song.groups[run.cur];if(!grp) return null;
@@ -784,7 +784,7 @@ function judge(m){
   clearTimeout(judge.t);judge.t=setTimeout(()=>{ghost=null;engrave()},700);
   return false;
  }
- const now=ctx.currentTime;
+ const now=tAt!=null?tAt:ctx.currentTime;
  const cands=song.ev.filter(e=>!e.res&&!e.skip&&Math.abs(now-e.t)<=run.tol).sort((a,b)=>Math.abs(now-a.t)-Math.abs(now-b.t));
  if(S.mode==='timing'){
   const e=cands[0];
@@ -851,9 +851,9 @@ function buildKb(){
  const kb=$('kb');kb.innerHTML=h;kb.classList.toggle('nolab',S.hideLab);
 }
 function flash(m,cls){const el=$('kb').querySelector(`[data-m="${m}"]`);if(!el)return;el.classList.remove('ok','bad');void el.offsetWidth;el.classList.add(cls);clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove(cls),260)}
-function press(m,src){
+function press(m,src,t){
  if(src!=='mic'&&S.sound&&S.input!=='mic'&&src==='screen') noteOn(m);
- const r=judge(m);
+ const r=judge(m,t);
  if(r!=null) flash(m,r?'ok':'bad');
 }
 const pts=new Map();
@@ -878,55 +878,106 @@ addEventListener('keydown',e=>{
 addEventListener('keyup',e=>{if(held.has(e.code)){const m=held.get(e.code);held.delete(e.code);noteOff(m);const el=kbEl.querySelector(`[data-m="${m}"]`);el&&el.classList.remove('on')}});
 
 /* ---------- input: microphone ---------- */
-const MIC={stream:null,an:null,buf:null,d:null,timer:null,last:null,stable:0,cand:null,quiet:true,slow:0};
+function makeMic(sr){
+ const M={floor:.0005,slow:0,onsetAge:99,cand:null,stable:0,heard:null,lastOk:null,base:new Map(),ok:new Map(),d:new Float32Array(4096),rms:0,judged:true};
+ function yin(b){
+  const half=b.length>>1,tMin=Math.max(2,Math.floor(sr/2200)),tMax=Math.min(half-2,Math.floor(sr/40)),d=M.d;
+  let run=0;d[0]=1;
+  for(let t=1;t<=tMax;t++){let s=0;for(let i=0;i<half;i++){const x=b[i]-b[i+t];s+=x*x}run+=s;d[t]=run?s*t/run:1}
+  let best=-1;for(let t=tMin;t<=tMax;t++){if(d[t]<.22){while(t+1<=tMax&&d[t+1]<d[t])t++;best=t;break}}
+  if(best<0)return[-1,0];
+  const t=best,a=d[t-1],bb=d[t],c=d[t+1],den=a+c-2*bb,sh=den?(a-c)/(2*den):0;return[sr/(t+sh),1-bb];
+ }
+ // windowed Goertzel power at frequency f over the last L samples
+ const HW=new Map();const hann=L=>{let w=HW.get(L);if(!w){w=new Float32Array(L);for(let i=0;i<L;i++)w[i]=.5-.5*Math.cos(2*Math.PI*i/(L-1));HW.set(L,w)}return w};
+ function pw(big,f,L){const n=big.length,o=n-L,w=2*Math.PI*f/sr,cw=2*Math.cos(w),hw=hann(L);let s1=0,s2=0;for(let i=0;i<L;i++){const s=big[o+i]*hw[i]+cw*s1-s2;s2=s1;s1=s}return(s1*s1+s2*s2-cw*s1*s2)/(L*L)}
+ function score(big,m){const f=440*2**((m-69)/12);const L=Math.max(4096,Math.min(big.length,Math.round(2.6*sr/(f*.0595))));let lo=0,all=0,p1=0,p2=0;
+  for(let h=1;h<=5;h++){const fh=f*h*Math.sqrt(1+.0004*h*h);if(fh>sr/2.3)break;const p=pw(big,fh,L);all+=p*(h<=2?1:.5);if(h<=2)lo+=p;if(h===1)p1=p;if(h===2)p2=p}return[lo,all,p1,p2]}
+ M.tick=function(big,targets,anyOct){
+  const buf=big.subarray(big.length-4096);
+  let rms=0;for(let i=0;i<buf.length;i+=2)rms+=buf[i]*buf[i];rms=Math.sqrt(rms/(buf.length/2));M.rms=rms;
+  M.floor=rms<M.floor?M.floor*.7+rms*.3:M.floor*.998+rms*.002;
+  const gate=Math.max(.0005,M.floor*3);
+  if(rms>gate&&rms>M.slow*1.4&&M.onsetAge>3){M.onsetAge=0;M.judged=false}else M.onsetAge++;
+  M.slow=M.slow*.85+rms*.15;
+  const out={accept:null,wrong:null};
+  // expected-note check
+  const cands=[];for(const t of targets){cands.push(t);if(anyOct){cands.push(t-12,t+12)}}
+  const cur=new Map();
+  for(const t of new Set(cands)){if(t<21||t>108)continue;
+   const [lo,all,p1,p2]=score(big,t),a=score(big,t-1),c=score(big,t+1);cur.set(t,lo);
+   const b=M.base.has(t)?Math.min(M.base.get(t),lo):lo;M.base.set(t,b);
+   const good=rms>gate&&all>Math.max(a[1],c[1])*2.2&&lo>Math.max(a[0],c[0])*1.5&&lo>b*2&&p1>Math.max(a[2],c[2])*2&&p1>p2*(t<48?.02:.08);
+   M.ok.set(t,good?(M.ok.get(t)||0)+1:0);
+   if(good&&M.ok.get(t)>=2&&out.accept==null){out.accept=t}
+  }
+  M.prev=cur;
+  if(out.accept!=null){M.judged=true;M.lastOk=out.accept;M.base=new Map();M.ok=new Map();M.heard=out.accept;return out}
+  // what pitch is sounding (for display and wrong notes)
+  if(rms<gate){M.stable=0;M.cand=null;return out}
+  const [f,conf]=yin(buf);
+  if(f<0||conf<.7){M.stable=0;return out}
+  const m=Math.round(69+12*Math.log2(f/440));if(m<21||m>108)return out;
+  if(m===M.cand)M.stable++;else{M.cand=m;M.stable=1}
+  if(M.stable>=3){M.heard=m;
+   const pc=x=>((x%12)+12)%12;
+   const isTarget=targets.some(t=>pc(t)===pc(m));
+   if(!M.judged&&M.onsetAge>=6&&M.onsetAge<=16&&!isTarget&&m!==M.lastOk&&targets.length){out.wrong=m;M.judged=true}
+  }
+  return out;
+ };
+ M.reset=()=>{M.base=new Map();M.ok=new Map()};
+ return M;
+}
+
+const MIC={stream:null,an:null,big:null,timer:null,det:null,key:null,quietSince:0,warned:false};
 function status(t){$('status').innerHTML=t}
 async function micStart(){
  if(MIC.stream){micUi();return true}
  const c=ac();
- if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){status('This browser cannot use the microphone here. Use the screen keys, or open the page in Safari or Chrome.');return false}
+ if(!c||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){status('This browser cannot use the microphone here. Try Chrome or Safari, or use the screen keys.');return false}
+ status('Asking to use the microphone. Allow it when your browser asks.');
  try{
   MIC.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
  }catch(e){
-  status('The microphone is not available here. In the Claude app on iPhone and iPad it is blocked, so open this page in Safari or Chrome, or use the screen keys.');
+  MIC.stream=null;
+  if(e&&e.name==='NotFoundError') status('No microphone was found on this device. Plug one in, or use the screen keys.');
+  else status('The microphone is not allowed yet. Allow it when your browser asks; if the page reloads after that, press Start practice again. Inside the Claude app on iPhone and iPad the microphone is blocked, so use Safari there.');
   return false;
  }
+ try{await c.resume()}catch(e){}
  const src=c.createMediaStreamSource(MIC.stream);
- MIC.an=c.createAnalyser();MIC.an.fftSize=4096;src.connect(MIC.an);
- MIC.buf=new Float32Array(MIC.an.fftSize);MIC.d=new Float32Array(2048);
+ MIC.an=c.createAnalyser();MIC.an.fftSize=16384;MIC.an.smoothingTimeConstant=0;src.connect(MIC.an);
+ const mute=c.createGain();mute.gain.value=0;MIC.an.connect(mute);mute.connect(c.destination);
+ MIC.big=new Float32Array(MIC.an.fftSize);
+ MIC.det=makeMic(c.sampleRate);MIC.key=null;MIC.quietSince=performance.now();MIC.warned=false;
  MIC.timer=setInterval(micTick,30);
  micUi();return true;
 }
-function micStop(){if(MIC.stream){MIC.stream.getTracks().forEach(t=>t.stop());MIC.stream=null}clearInterval(MIC.timer);MIC.timer=null}
-function micUi(){status('<span>Listening</span><span class="meter"><i id="lvl"></i></span><span>Heard</span><span class="heard" id="heard">–</span><span>Play one note at a time and let it ring.</span>')}
-function yin(b,sr){
- const half=b.length>>1,tMin=Math.floor(sr/2100),tMax=Math.min(half-1,Math.floor(sr/45)),d=MIC.d;
- let run2=0;d[0]=1;
- for(let t=1;t<=tMax;t++){let s=0;for(let i=0;i<half;i++){const x=b[i]-b[i+t];s+=x*x}run2+=s;d[t]=run2?s*t/run2:1}
- let t=tMin;for(;t<=tMax;t++){if(d[t]<.15){while(t+1<=tMax&&d[t+1]<d[t])t++;break}}
- if(t>tMax) return[-1,0];
- const a=d[t-1],bb=d[t],c=t+1<=tMax?d[t+1]:bb,den=a+c-2*bb;const sh=den?(a-c)/(2*den):0;
- return[sr/(t+sh),1-bb];
+function micStop(){if(MIC.stream){MIC.stream.getTracks().forEach(t=>t.stop());MIC.stream=null}clearInterval(MIC.timer);MIC.timer=null;MIC.an=null}
+function micUi(){status('<span>Listening</span><span class="meter"><i id="lvl"></i></span><span>Heard</span><span class="heard" id="heard">–</span><span id="micTip">Play the highlighted note and let it ring.</span>')}
+function micTargets(){
+ if(!run||run.done||run.paused||!song) return[];
+ if(!run.timed){const g=song.groups[run.cur];return g?g.flatMap(i=>song.ev[i].midis).filter(x=>!run.got.has(x)):[]}
+ const now=ctx.currentTime;
+ return song.ev.filter(e=>!e.res&&!e.skip&&Math.abs(now-e.t)<=run.tol+.25).flatMap(e=>e.midis.filter(x=>!e.got.has(x)));
 }
 function micTick(){
- if(!MIC.an) return;
- MIC.an.getFloatTimeDomainData(MIC.buf);
- let rms=0;for(let i=0;i<MIC.buf.length;i+=4)rms+=MIC.buf[i]*MIC.buf[i];rms=Math.sqrt(rms/(MIC.buf.length/4));
- const lv=$('lvl');if(lv)lv.style.width=Math.min(100,rms*600)+'%';
- const onset=rms>.012&&rms>MIC.slow*1.6;
- MIC.slow=MIC.slow*.9+rms*.1;
- if(rms<.006){MIC.quiet=true;MIC.stable=0;MIC.cand=null;return}
- if(ctx&&ctx.currentTime-lastClick<.09) return;
- const [f,conf]=yin(MIC.buf,ctx.sampleRate);
- if(f<0||conf<.8){MIC.stable=0;return}
- const m=Math.round(69+12*Math.log2(f/440));
- if(m<21||m>108) return;
- if(onset&&m===MIC.last) MIC.quiet=true;
- if(m===MIC.cand) MIC.stable++;else{MIC.cand=m;MIC.stable=1}
- if(MIC.stable===3&&(m!==MIC.last||MIC.quiet)){
-  MIC.last=m;MIC.quiet=false;
-  const h=$('heard');if(h)h.textContent=midiName(m);
-  press(m,'mic');
- }
+ if(!MIC.an||!MIC.det) return;
+ if(ctx.state!=='running'){ctx.resume().catch(()=>{});return}
+ MIC.an.getFloatTimeDomainData(MIC.big);
+ const key=run?(run.timed?'t':'f'+run.cur):'none';
+ if(key!==MIC.key){MIC.det.reset();MIC.key=key}
+ const r=MIC.det.tick(MIC.big,micTargets(),S.anyOct);
+ const lv=$('lvl');if(lv)lv.style.width=Math.min(100,Math.sqrt(MIC.det.rms)*900)+'%';
+ const now=performance.now();
+ if(MIC.det.rms>.003)MIC.quietSince=now;
+ const tip=$('micTip');
+ if(tip&&!MIC.warned&&now-MIC.quietSince>6000){MIC.warned=true;tip.textContent='The microphone hears almost nothing. Move the device closer to the piano, or check that this page may use the microphone.'}
+ if(tip&&MIC.warned&&MIC.det.rms>.003){MIC.warned=false;tip.textContent='Play the highlighted note and let it ring.'}
+ const h=$('heard');if(h&&MIC.det.heard!=null)h.textContent=midiName(MIC.det.heard);
+ if(r.accept!=null) press(r.accept,'mic',ctx.currentTime-.08);
+ else if(r.wrong!=null) press(r.wrong,'mic',ctx.currentTime-.15);
 }
 
 /* ---------- input: MIDI ---------- */
